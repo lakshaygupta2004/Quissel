@@ -40,13 +40,11 @@ export const ProfileModal = ({ isOpen, onClose, user, setUser }) => {
   }, [user]);
 
   const handleSave = async () => {
-    try {
-      setUser(editedUser);
-    } catch (error) {}
-
-    context.setUser(editedUser);
-
-    // send the updated user to the server
+    if (!user?._id || user._id !== context.user?._id) return;
+    // Send edits to the server before changing local identity; never retain passwords in context.
+    const { name, about, profilePic, oldpassword, newpassword } = editedUser;
+    const profile = { name, about, profilePic };
+    const payload = { ...profile, oldpassword, newpassword };
 
     try {
       const response = await fetch(`${hostName}/user/update`, {
@@ -55,7 +53,7 @@ export const ProfileModal = ({ isOpen, onClose, user, setUser }) => {
           "Content-Type": "application/json",
           "auth-token": localStorage.getItem("token"),
         },
-        body: JSON.stringify(editedUser),
+        body: JSON.stringify(payload),
       });
 
       const json = await response.json();
@@ -69,6 +67,12 @@ export const ProfileModal = ({ isOpen, onClose, user, setUser }) => {
           isClosable: true,
         });
       } else {
+        const updated = { ...user, ...profile };
+        delete updated.oldpassword;
+        delete updated.newpassword;
+        setEditedUser(updated);
+        if (setUser) setUser(updated);
+        context.setUser(updated);
         toast({
           title: "User updated",
           description: "User updated successfully",
