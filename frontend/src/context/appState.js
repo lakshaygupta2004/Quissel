@@ -6,6 +6,10 @@ import io from "socket.io-client";
 // http://localhost:5000
 const hostName = "https://quissel.onrender.com";
 var socket = io(hostName);
+socket.on("connect", () => {
+  const token = localStorage.getItem("token");
+  if (token) socket.emit("setup", { token });
+});
 
 const ChatState = (props) => {
   const [isAuthenticated, setIsAuthenticated] = useState(
@@ -74,7 +78,7 @@ const ChatState = (props) => {
           setUser(data);
           console.log("user fetched");
           setIsAuthenticated(true);
-          socket.emit("setup", await data._id);
+          socket.emit("setup", { token });
         }
       } catch (error) {
         console.log(error);

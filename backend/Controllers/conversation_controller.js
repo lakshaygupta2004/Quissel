@@ -1,22 +1,23 @@
 const Conversation = require("../Models/Conversation.js");
+const { isId, conversationFilter } = require("../middleware/conversationAccess.js");
 
 const createConversation = async (req, res) => {
   try {
     const { members: memberIds } = req.body;
 
-    if (!memberIds) {
+    if (!Array.isArray(memberIds) || memberIds.length < 2 || !memberIds.every(isId) || !memberIds.includes(req.user.id) || new Set(memberIds).size !== memberIds.length) {
       return res.status(400).json({
         error: "Please fill all the fields",
       });
     }
 
     const conv = await Conversation.findOne({
-      members: { $all: memberIds },
+      members: { $all: memberIds, $size: memberIds.length },
     }).populate("members", "-password");
 
     if (conv) {
       conv.members = conv.members.filter(
-        (memberId) => memberId !== req.user.id
+        (member) => member.id !== req.user.id
       );
       return res.status(200).json(conv);
     }
@@ -44,11 +45,8 @@ const createConversation = async (req, res) => {
 
 const getConversation = async (req, res) => {
   try {
-    const conversation = await Conversation.findById(req.params.id).populate(
-      "members",
-      "-password",
-      "-phoneNum"
-    );
+    const filter = conversationFilter(req.params.id, req.user.id);
+    const conversation = filter && await Conversation.findOne(filter).populate("members", "-password -phoneNum");
 
     if (!conversation) {
       return res.status(404).json({

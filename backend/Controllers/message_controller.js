@@ -1,5 +1,6 @@
 const Message = require("../Models/Message.js");
 const Conversation = require("../Models/Conversation.js");
+const { conversationFilter, mayDeleteFrom } = require("../middleware/conversationAccess.js");
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const imageupload = require("../config/imageupload.js");
 const dotenv = require("dotenv");
@@ -17,24 +18,18 @@ const modelId = "gemini-1.5-flash";
 const model = configuration.getGenerativeModel({ model: modelId });
 
 const sendMessage = async (req, res) => {
-  var imageurl = "";
-
-  if (req.file) {
-    imageurl = await imageupload(req.file, false);
-  }
-
   try {
     const { conversationId, sender, text } = req.body;
-    if (!conversationId || !sender || !text) {
+    if (!conversationId || sender !== req.user.id || (!text && !req.file)) {
       return res.status(400).json({
         error: "Please fill all the fields",
       });
     }
 
-    const conversation = await Conversation.findById(conversationId).populate(
-      "members",
-      "-password"
-    );
+    const filter = conversationFilter(conversationId, req.user.id);
+    const conversation = filter && await Conversation.findOne(filter).populate("members", "-password");
+    if (!conversation) return res.status(404).json({ error: "No conversation found" });
+    const imageUrl = req.file ? await imageupload(req.file, false) : "";
 
     //check if conversation contains bot
     var isbot = false;
@@ -48,10 +43,10 @@ const sendMessage = async (req, res) => {
     if (!isbot) {
       const newMessage = new Message({
         conversationId,
-        sender,
+        senderId: req.user.id,
         text,
-        imageurl,
-        seenBy: [sender],
+        imageUrl,
+        seenBy: [{ user: req.user.id }],
       });
 
       await newMessage.save();
@@ -60,8 +55,9 @@ const sendMessage = async (req, res) => {
       conversation.updatedAt = new Date();
       await conversation.save();
 
-      res.json(newMessage);
+      return res.json(newMessage);
     }
+    return res.status(400).json({ error: "Use the chat connection to message the bot" });
   } catch (error) {
     res.status(500).send("Internal Server Error");
   }
@@ -69,23 +65,18 @@ const sendMessage = async (req, res) => {
 
 const allMessage = async (req, res) => {
   try {
+    const filter = conversationFilter(req.params.id, req.user.id);
+    if (!filter || !await Conversation.exists(filter)) return res.status(404).json({ error: "No conversation found" });
     const messages = await Message.find({
       conversationId: req.params.id,
       deletedFrom: { $ne: req.user.id },
     });
 
-    messages.forEach(async (message) => {
-      let isUserAddedToSeenBy = false;
-      message.seenBy.forEach((element) => {
-        if (element.user == req.user.id) {
-          isUserAddedToSeenBy = true;
-        }
-      });
-      if (!isUserAddedToSeenBy) {
-        message.seenBy.push({ user: req.user.id });
-      }
+    await Promise.all(messages.map(async (message) => {
+      if (message.seenBy.some(element => String(element.user) === req.user.id)) return;
+      message.seenBy.push({ user: req.user.id });
       await message.save();
-    });
+    }));
 
     res.json(messages);
   } catch (error) {
@@ -95,21 +86,17 @@ const allMessage = async (req, res) => {
 };
 
 const deletemesage = async (req, res) => {
-  const msgid = req.body.messageid;
-  const userids = req.body.userids;
   try {
-    const message = await Message.findById(msgid);
-
-    userids.forEach(async (userid) => {
-      if (!message.deletedby.includes(userid)) {
-        message.deletedby.push(userid);
-      }
-    });
-    await message.save();
-    res.status(200).send("Message deleted successfully");
-  } catch (error) {
-    console.log(error.message);
-    res.status(500).send({ error: "Internal Server Error" });
+    const message = await Message.findById(req.body.messageid);
+    const filter = message && conversationFilter(String(message.conversationId), req.user.id);
+    const conversation = filter && await Conversation.findOne(filter);
+    if (!conversation || !mayDeleteFrom(message, req.user.id, conversation.members.map(String), req.body.userids)) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+    await deleteMessageHandler({ messageId: message.id, deleteFrom: req.body.userids });
+    return res.status(200).send("Message deleted successfully");
+  } catch {
+    return res.status(500).json({ error: "Internal Server Error" });
   }
 };
 
@@ -291,12 +278,7 @@ const deleteMessageHandler = async (data) => {
   }
 
   try {
-    deleteFrom.forEach(async (userId) => {
-      if (!message.deletedFrom.includes(userId)) {
-        message.deletedFrom.push(userId);
-      }
-    });
-    await message.save();
+    await Message.updateOne({ _id: messageId }, { $addToSet: { deletedFrom: { $each: deleteFrom } } });
 
     return true;
   } catch (error) {

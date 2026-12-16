@@ -22,6 +22,7 @@ const Userschema = new mongoose.Schema(
     },
     password: {
       type: String,
+      select: false,
       required: true,
       minlength: 6,
     },
@@ -32,8 +33,12 @@ const Userschema = new mongoose.Schema(
     },
     otp: {
       type: String,
+      select: false,
       default: "",
     },
+    otpExpiresAt: { type: Date, select: false },
+    otpAttempts: { type: Number, default: 0, select: false },
+    otpIssuedAt: { type: Date, select: false },
     isOnline: {
       type: Boolean,
       default: false,

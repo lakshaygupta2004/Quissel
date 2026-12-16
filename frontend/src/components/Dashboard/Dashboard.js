@@ -1,13 +1,10 @@
 import React, { useEffect, useContext, useState } from "react";
 import {
   Box,
-  Divider,
   Flex,
   useToast,
-  Skeleton,
   SkeletonCircle,
   SkeletonText,
-  Stack,
 } from "@chakra-ui/react";
 import { useNavigate } from "react-router-dom";
 import chatContext from "../../context/chatContext";
@@ -16,7 +13,7 @@ import { ChatArea } from "./ChatArea";
 
 const Dashboard = () => {
   const context = useContext(chatContext);
-  const { user, isAuthenticated, activeChatId } = context;
+  const { isAuthenticated } = context;
   const navigator = useNavigate();
   const toast = useToast();
 
@@ -33,7 +30,7 @@ const Dashboard = () => {
       });
       navigator("/");
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, navigator, toast]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

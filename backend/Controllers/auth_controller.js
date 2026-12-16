@@ -1,4 +1,5 @@
 const User = require("../Models/User.js");
+const { profileUpdate } = require("../middleware/profileUpdate");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
@@ -66,7 +67,7 @@ const register = async (req, res) => {
 
     await newUser.save();
 
-    const us = await User.findOne({ email: email });
+    const us = await User.findOne({ email: email }).select("+password");
     us._id = new ObjectId();
     us.name = "AI Chatbot";
     us.email = email + "bot";
@@ -105,7 +106,7 @@ const login = async (req, res) => {
   try {
     const { email, password, otp } = req.body;
 
-    if (!email || (!password && !otp)) {
+    if (typeof email !== "string" || (typeof password !== "string" && typeof otp !== "string" && typeof otp !== "number")) {
       return res.status(400).json({
         error: "Please fill all the fields",
       });
@@ -113,7 +114,7 @@ const login = async (req, res) => {
 
     const user = await User.findOne({
       email: email,
-    });
+    }).select("+password");
 
     if (!user) {
       return res.status(400).json({
@@ -121,14 +122,23 @@ const login = async (req, res) => {
       });
     }
     console.log("hii");
-    if (otp) {
-      if (user.otp != otp) {
-        return res.status(400).json({
-          error: "Invalid otp",
-        });
+    if (otp !== undefined && otp !== "") {
+      const code = String(otp);
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "Invalid otp" });
       }
-      user.otp = "";
-      await user.save();
+      const now = new Date();
+      const result = await User.updateOne(
+        { _id: user._id, otp: code, otpExpiresAt: { $gt: now }, otpAttempts: { $lt: 5 } },
+        { $set: { otp: "" }, $unset: { otpExpiresAt: 1 } }
+      );
+      if (result.modifiedCount !== 1) {
+        await User.updateOne(
+          { _id: user._id, otpExpiresAt: { $gt: now }, otpAttempts: { $lt: 5 } },
+          { $inc: { otpAttempts: 1 } }
+        );
+        return res.status(400).json({ error: "Invalid otp" });
+      }
     } else {
       const passwordCompare = await bcrypt.compare(password, user.password);
       if (!passwordCompare) {
@@ -201,27 +211,23 @@ const getNonFriendsList = async (req, res) => {
 
 const updateprofile = async (req, res) => {
   try {
-    const dbuser = await User.findById(req.user.id);
+    const dbuser = await User.findById(req.user.id).select("+password");
+    if (!dbuser) return res.status(404).json({ error: "User not found" });
+    const update = profileUpdate(req.body);
 
     if (req.body.newpassword) {
-      const passwordCompare = await bcrypt.compare(
-        req.body.oldpassword,
-        dbuser.password
-      );
-      if (!passwordCompare) {
-        return res.status(400).json({
-          error: "Invalid Credentials",
-        });
+      if (typeof req.body.oldpassword !== "string" ||
+          typeof req.body.newpassword !== "string" ||
+          req.body.newpassword.length < 6) {
+        return res.status(400).json({ error: "Invalid password" });
       }
-
-      const salt = await bcrypt.genSalt(10);
-      const secPass = await bcrypt.hash(req.body.newpassword, salt);
-      req.body.password = secPass;
-
-      delete req.body.oldpassword;
-      delete req.body.newpassword;
+      const passwordCompare = await bcrypt.compare(req.body.oldpassword, dbuser.password);
+      if (!passwordCompare) {
+        return res.status(400).json({ error: "Invalid Credentials" });
+      }
+      update.password = await bcrypt.hash(req.body.newpassword, 10);
     }
-    await User.findByIdAndUpdate(req.user.id, req.body);
+    await User.findByIdAndUpdate(req.user.id, { $set: update }, { runValidators: true });
     res.status(200).json({ message: "Profile Updated" });
   } catch (error) {
     res.status(500).send("Internal Server Error");
@@ -232,21 +238,20 @@ const sendotp = async (req, res) => {
   try {
     console.log("sendotp request received");
     const { email } = req.body;
-    const user = await User.findOne({ email: req.body.email });
+    if (typeof email !== "string") return res.status(400).json({ error: "Invalid email" });
+    const user = await User.findOne({ email });
     if (!user) {
       return res.status(400).json({
         error: "User not found",
       });
     }
-    const otp = Math.floor(100000 + Math.random() * 900000);
-    user.otp = otp;
-    await user.save();
-
-    //delete otp after 5 minutes
-    setTimeout(() => {
-      user.otp = "";
-      user.save();
-    }, 300000);
+    const otp = require("node:crypto").randomInt(100000, 1000000);
+    const now = new Date();
+    const issued = await User.updateOne(
+      { _id: user._id, $or: [{ otpIssuedAt: { $exists: false } }, { otpIssuedAt: { $lt: new Date(now.getTime() - 60000) } }] },
+      { $set: { otp: String(otp), otpIssuedAt: now, otpExpiresAt: new Date(now.getTime() + 300000), otpAttempts: 0 } }
+    );
+    if (!issued.modifiedCount) return res.status(429).json({ error: "Please wait before requesting another OTP" });
 
     let mailDetails = {
       from: process.env.EMAIL,
@@ -281,15 +286,8 @@ const sendotp = async (req, res) => {
       </html>`,
     };
 
-    await mailTransporter.sendMail(mailDetails, function (err, data) {
-      if (err) {
-        console.log("Error Occurs", err);
-        res.status(400).json({ message: "Error Occurs" });
-      } else {
-        console.log("Email sent successfully");
-        res.status(200).json({ message: "OTP sent" });
-      }
-    });
+    await mailTransporter.sendMail(mailDetails);
+    res.status(200).json({ message: "OTP sent" });
   } catch (error) {
     console.error(error.message);
     res.status(500).send("Internal Server Error");

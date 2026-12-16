@@ -1,5 +1,7 @@
 const Conversation = require("../Models/Conversation.js");
 const User = require("../Models/User.js");
+const Message = require("../Models/Message.js");
+const { socketIdentity, conversationFilter, mayDeleteFrom } = require("../middleware/conversationAccess.js");
 const {
   getAiResponse,
   sendMessageHandler,
@@ -8,9 +10,20 @@ const {
 
 module.exports = (io, socket) => {
   let currentUserId = null;
+  const on = (event, handler) => socket.on(event, (...args) => {
+    Promise.resolve().then(() => handler(...args)).catch(() => socket.emit("operation-error", { error: "Request failed" }));
+  });
+  const memberConversation = async roomId => {
+    const filter = conversationFilter(roomId, currentUserId);
+    return filter && Conversation.findOne(filter);
+  };
+
 
   // Setup user in a room
-  socket.on("setup", async (id) => {
+  on("setup", async (data) => {
+    const id = socketIdentity(data?.token);
+    if (!id || (currentUserId && currentUserId !== id)) return socket.emit("operation-error", { error: "Authentication required" });
+    if (currentUserId === id) return;
     currentUserId = id;
     socket.join(id);
     console.log("User joined personal room", id);
@@ -33,11 +46,13 @@ module.exports = (io, socket) => {
   });
 
   // Join chat room
-  socket.on("join-chat", async (data) => {
+  on("join-chat", async (data) => {
     const { roomId, userId } = data;
+    if (!currentUserId || userId !== currentUserId) return;
 
     console.log("User joined chat room", roomId);
-    const conv = await Conversation.findById(roomId);
+    const conv = await memberConversation(roomId);
+    if (!conv) return;
     socket.join(roomId);
 
     // set joined user unread to 0
@@ -53,8 +68,8 @@ module.exports = (io, socket) => {
   });
 
   // Leave chat room
-  socket.on("leave-chat", (room) => {
-    socket.leave(room);
+  on("leave-chat", (room) => {
+    if (room !== currentUserId) socket.leave(room);
   });
 
   const handleSendMessage = async (data) => {
@@ -63,12 +78,14 @@ module.exports = (io, socket) => {
     var isSentToBot = false;
 
     const { conversationId, senderId, text, imageUrl } = data;
-    const conversation = await Conversation.findById(conversationId).populate(
-      "members"
-    );
+    if (!currentUserId || senderId !== currentUserId || !socket.rooms.has(conversationId)) return;
+    const filter = conversationFilter(conversationId, currentUserId);
+    if (!filter) return;
+    const conversation = await Conversation.findOne(filter).populate("members");
+    if (!conversation) return;
 
     // processing for AI chatbot
-    conversation.members.forEach(async (member) => {
+    for (const member of conversation.members) {
       if (member._id != senderId && member.email.endsWith("bot")) {
         // this member is a bot
         isSentToBot = true;
@@ -100,16 +117,14 @@ module.exports = (io, socket) => {
           conversationId
         );
 
-        if (responseMessage == -1) {
-          return;
+        if (responseMessage && typeof responseMessage === "object") {
+          io.to(conversationId).emit("receive-message", responseMessage);
         }
-
-        io.to(conversationId).emit("receive-message", responseMessage);
         io.to(conversationId).emit("stop-typing", {
           typer: member._id.toString(),
         });
       }
-    });
+    }
 
     if (isSentToBot) {
       return;
@@ -130,7 +145,7 @@ module.exports = (io, socket) => {
       const receiverSid = Array.from(receiverPersonalRoom)[0];
       isReceiverInsideChatRoom = io.sockets.adapter.rooms
         .get(conversationId)
-        .has(receiverSid);
+        ?.has(receiverSid) ?? false;
     }
 
     const message = await sendMessageHandler({
@@ -152,10 +167,15 @@ module.exports = (io, socket) => {
   };
 
   // Send message
-  socket.on("send-message", handleSendMessage);
+  on("send-message", handleSendMessage);
 
   const handleDeleteMessage = async (data) => {
     const { messageId, deleteFrom, conversationId } = data;
+    if (!currentUserId || !socket.rooms.has(conversationId)) return;
+    const conversation = await memberConversation(conversationId);
+    if (!conversation) return;
+    const message = await Message.findOne({ _id: messageId, conversationId });
+    if (!mayDeleteFrom(message, currentUserId, conversation.members.map(String), deleteFrom)) return;
     const deleted = await deleteMessageHandler({ messageId, deleteFrom });
     if (deleted && deleteFrom.length > 1) {
       io.to(conversationId).emit("message-deleted", data);
@@ -163,20 +183,23 @@ module.exports = (io, socket) => {
   };
 
   // Send message
-  socket.on("delete-message", handleDeleteMessage);
+  on("delete-message", handleDeleteMessage);
 
   // Typing indicator
-  socket.on("typing", (data) => {
+  on("typing", (data) => {
+    if (!currentUserId || data.typer !== currentUserId || !socket.rooms.has(data.conversationId)) return;
     io.to(data.conversationId).emit("typing", data);
   });
 
   // Stop typing indicator
-  socket.on("stop-typing", (data) => {
+  on("stop-typing", (data) => {
+    if (!currentUserId || data.typer !== currentUserId || !socket.rooms.has(data.conversationId)) return;
     io.to(data.conversationId).emit("stop-typing", data);
   });
 
   // Disconnect
-  socket.on("disconnect", async () => {
+  on("disconnect", async () => {
+    if (!currentUserId) return;
     console.log("A user disconnected", currentUserId, socket.id);
     try {
       await User.findByIdAndUpdate(currentUserId, {
