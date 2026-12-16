@@ -22,7 +22,6 @@ import {
 } from "@chakra-ui/react";
 import { ChevronDownIcon, ChevronUpIcon, EditIcon } from "@chakra-ui/icons";
 import chatContext from "../../context/chatContext";
-import _isEqual from "lodash/isEqual";
 import { useToast } from "@chakra-ui/react";
 
 export const ProfileModal = ({ isOpen, onClose, user, setUser }) => {
@@ -37,9 +36,7 @@ export const ProfileModal = ({ isOpen, onClose, user, setUser }) => {
 
   // if user is not defined then wait for the user to be fetched
   useEffect(() => {
-    if (!_isEqual(user, editedUser)) {
-      setEditedUser(user);
-    }
+    setEditedUser(user);
   }, [user]);
 
   const handleSave = async () => {

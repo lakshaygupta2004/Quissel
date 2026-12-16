@@ -34,32 +34,27 @@ const NewChats = (props) => {
     setActiveChatId,
   } = context;
 
-  const fetchNonFriendsList = async () => {
-    try {
-      const response = await fetch(`${hostName}/user/non-friends`, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "auth-token": localStorage.getItem("token"),
-        },
-      });
-      if (!response.ok) {
-        throw new Error("Failed to fetch data");
-      }
-      const jsonData = await response.json();
-      setData(jsonData);
-      setUsers(jsonData);
-    } catch (error) {
-      console.log(error);
-    }
-  };
-
   useEffect(() => {
-    async function fetchList() {
-      await fetchNonFriendsList();
+    const controller = new AbortController();
+    async function fetchNonFriendsList() {
+      try {
+        const response = await fetch(`${hostName}/user/non-friends`, {
+          headers: { "auth-token": localStorage.getItem("token") },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Failed to fetch data");
+        const jsonData = await response.json();
+        if (!controller.signal.aborted) {
+          setData(jsonData);
+          setUsers(jsonData);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) console.error(error);
+      }
     }
-    fetchList();
-  }, [myChatList]);
+    fetchNonFriendsList();
+    return () => controller.abort();
+  }, [myChatList, hostName]);
 
   const handleUserSearch = async (e) => {
     if (e.target.value !== "") {

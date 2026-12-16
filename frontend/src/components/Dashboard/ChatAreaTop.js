@@ -1,5 +1,4 @@
 import {
-  Box,
   Flex,
   Text,
   Button,
@@ -32,30 +31,6 @@ const ChatAreaTop = () => {
 
   const { isOpen, onOpen, onClose } = useDisclosure();
 
-  const getReceiverOnlineStatus = async () => {
-    if (!receiver._id) {
-      return;
-    }
-
-    try {
-      const repsonse = await fetch(
-        `${hostName}/user/online-status/${receiver._id}`,
-        {
-          method: "GET",
-          headers: {
-            "Content-Type": "application/json",
-            "auth-token": localStorage.getItem("token"),
-          },
-        }
-      );
-      const data = await repsonse.json();
-      setReceiver((receiver) => ({
-        ...receiver,
-        isOnline: data.isOnline,
-      }));
-    } catch (error) {}
-  };
-
   const handleBack = () => {
     socket.emit("leave-chat", activeChatId);
     setActiveChatId("");
@@ -84,9 +59,33 @@ const ChatAreaTop = () => {
     return lastSeenString;
   };
 
+  const receiverId = receiver?._id;
   useEffect(() => {
-    getReceiverOnlineStatus();
-  }, [receiver?._id]);
+    if (!receiverId) return;
+    const controller = new AbortController();
+    async function updateStatus() {
+      try {
+        const response = await fetch(
+          `${hostName}/user/online-status/${receiverId}`,
+          {
+            headers: { "auth-token": localStorage.getItem("token") },
+            signal: controller.signal,
+          }
+        );
+        if (!response.ok) return;
+        const data = await response.json();
+        if (!controller.signal.aborted) {
+          setReceiver((current) =>
+            current._id === receiverId ? { ...current, isOnline: data.isOnline } : current
+          );
+        }
+      } catch {
+        // Presence is optional; keep the last known status if unavailable.
+      }
+    }
+    updateStatus();
+    return () => controller.abort();
+  }, [receiverId, hostName, setReceiver]);
   return (
     <>
       <Flex w={"100%"}>
