@@ -85,7 +85,8 @@ const Login = (props) => {
 
         localStorage.setItem("token", resdata.authtoken);
         setUser(await resdata.user);
-        socket.emit("setup", await resdata.user._id);
+        if (!socket.connected) socket.connect();
+        socket.emit("setup", { token: resdata.authtoken });
         setIsAuthenticated(true);
         fetchData();
         navigator("/dashboard");
